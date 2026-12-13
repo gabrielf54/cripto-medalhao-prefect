@@ -104,7 +104,7 @@ docker compose ps -a              # deploy "Exited (0)", os outros "Up"
 docker compose logs -f worker     # logs dos runs
 ```
 
-Na interface (http://localhost:4200), os runs ficam em *Runs*, o agendamento em *Deployments* e o painel em *Artifacts*.
+Na interface (http://localhost:4200), os runs ficam em *Runs*, o agendamento em *Deployments* e o painel na aba *Artifacts* de cada run.
 
 Para ver o que tem em cada camada:
 
