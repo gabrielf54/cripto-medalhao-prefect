@@ -1,16 +1,10 @@
-# Pipeline de cotações de criptomoedas em camadas (Bronze → Silver → Gold),
-# orquestrado pelo Prefect.
-#
-#   docker compose up -d --build
-#   UI do Prefect: http://localhost:4200
-#
-# Não precisa de .env: todas as variáveis têm valor padrão. Para trocar senhas
-# ou ligar a notificação no celular, copie .env.example para .env.
+# docker compose up -d --build   →   UI do Prefect em http://localhost:4200
+# O .env é opcional (ver .env.example).
 
 name: cripto-medalhao
 
 services:
-  # Banco de metadados do Prefect: deployments, runs, logs, artifacts.
+  # metadados do Prefect (deployments, runs, logs, artifacts)
   prefect-db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -26,7 +20,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # Prefect server: API + interface web. Guarda o estado, não executa flows.
+  # API + UI; quem executa os flows é o worker
   prefect-server:
     image: prefecthq/prefect:3.7.6-python3.12
     restart: unless-stopped
@@ -46,9 +40,8 @@ services:
       timeout: 5s
       retries: 20
 
-  # Banco de dados do pipeline (o "lakehouse"): schemas bronze, silver, gold
-  # e controle. Separado do banco do Prefect para não misturar dado de negócio
-  # com metadado do orquestrador. O init.sql cria as tabelas no primeiro start.
+  # dados do pipeline: schemas bronze, silver, gold e controle (init.sql roda
+  # só quando o volume é criado)
   dados-db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -68,10 +61,8 @@ services:
       timeout: 5s
       retries: 10
 
-  # Roda uma vez e sai: cria o work pool, registra os deployments (com o
-  # agendamento) e dispara a primeira carga. Pode rodar de novo sem problema.
-  # O pool roda um flow por vez: pipeline e reprocessamento nunca mexem nas
-  # mesmas tabelas ao mesmo tempo.
+  # roda uma vez e sai: work pool (concorrência 1, para pipeline e
+  # reprocessamento não escreverem juntos), deployments e primeira carga
   deploy:
     build: ./pipeline
     image: cripto-medalhao-pipeline:latest
@@ -88,8 +79,7 @@ services:
       && prefect work-pool set-concurrency-limit cripto 1
       && python deploy.py"
 
-  # Executa os flows. Pega da fila do pool "cripto" as execuções agendadas ou
-  # disparadas pela interface e roda cada uma como um processo.
+  # pega os runs da fila do pool "cripto" e roda cada um num processo
   worker:
     image: cripto-medalhao-pipeline:latest
     restart: unless-stopped

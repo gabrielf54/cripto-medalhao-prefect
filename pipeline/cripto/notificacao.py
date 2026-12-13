@@ -1,9 +1,4 @@
-"""Envio de alerta para o celular pelo ntfy.sh (opcional, sem cadastro).
-
-Funciona como uma caixa de saída: o alerta fica gravado com notificado = false
-e só vira true depois que o envio deu certo. Se o ntfy cair, a próxima
-execução manda os pendentes, e nenhum alerta sai duas vezes.
-"""
+"""Envio para o ntfy.sh. O que já foi enviado é controlado por gold.alertas.notificado."""
 
 import requests
 

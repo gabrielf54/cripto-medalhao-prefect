@@ -1,8 +1,8 @@
-"""Registra os deployments no Prefect server e dispara a primeira carga.
+"""Registra os deployments e põe a primeira carga na fila.
 
-Roda no serviço "deploy" do docker-compose, dentro da mesma imagem do worker,
-para o caminho do código registrado (/opt/pipeline) ser o mesmo que o worker
-enxerga. Pode rodar de novo: os deployments são atualizados, não duplicados.
+Roda no serviço deploy, na mesma imagem do worker: o caminho registrado
+(/opt/pipeline) tem que ser o mesmo que o worker enxerga. Rodar de novo só
+atualiza os deployments.
 """
 
 from pathlib import Path
@@ -32,8 +32,7 @@ if __name__ == "__main__":
         description="Reconstrói Silver e Gold a partir da Bronze, sem chamar a API.",
     )
 
-    # Primeira carga logo após subir, sem esperar o próximo horário do agendamento.
-    # timeout=0: só coloca na fila; quem executa é o worker.
+    # primeira carga sem esperar o próximo */15; timeout=0 só enfileira
     execucao = run_deployment("pipeline-cripto/a-cada-15-min", timeout=0)
     print("Deployments: pipeline-cripto/a-cada-15-min (*/15 min, America/Sao_Paulo) "
           "e reprocessamento/sob-demanda")

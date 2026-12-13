@@ -1,17 +1,13 @@
--- Esquema do banco do pipeline. O Postgres roda este arquivo uma vez, quando
--- o volume dados_cripto é criado. Para recriar: docker compose down -v.
---
--- Cada camada tem uma chave natural. É ela que garante a idempotência: rodar
--- o pipeline de novo atualiza a mesma linha em vez de criar outra.
+-- Roda uma vez, quando o volume dados_cripto é criado (recriar: docker compose down -v).
+-- A PK de cada tabela é a chave natural usada nos upserts.
 
 CREATE SCHEMA bronze;
 CREATE SCHEMA silver;
 CREATE SCHEMA gold;
 CREATE SCHEMA controle;
 
--- BRONZE: a resposta da API exatamente como chegou, uma por ativo e por janela
--- de 15 minutos. Serve de prova do que a fonte devolveu e permite reconstruir
--- Silver e Gold sem chamar a API de novo (flow "reprocessamento").
+-- BRONZE: resposta crua da API, uma linha por ativo e janela de 15 min.
+-- É dela que o flow reprocessamento reconstrói Silver e Gold.
 CREATE TABLE bronze.coleta_binance (
     ativo        text        NOT NULL,
     intervalo    text        NOT NULL,
@@ -24,9 +20,8 @@ CREATE TABLE bronze.coleta_binance (
     PRIMARY KEY (ativo, intervalo, janela)
 );
 
--- SILVER: uma linha por vela (candle), com tipos certos e validada.
--- A vela da hora corrente ainda está aberta (fechada = false) e muda a cada
--- coleta; uma vela fechada não muda mais.
+-- SILVER: uma linha por vela. A da hora corrente fica com fechada = false e
+-- é atualizada a cada coleta até fechar.
 CREATE TABLE silver.velas (
     ativo          text          NOT NULL,
     intervalo      text          NOT NULL,
@@ -61,8 +56,7 @@ CREATE TABLE gold.indicadores (
     PRIMARY KEY (ativo, intervalo, aberto_em)
 );
 
--- GOLD: sinais disparados. A chave única impede o mesmo alerta duas vezes,
--- mesmo que o pipeline rode várias vezes sobre a mesma vela.
+-- GOLD: sinais disparados; o UNIQUE segura o mesmo sinal na mesma vela.
 CREATE TABLE gold.alertas (
     id           bigserial     PRIMARY KEY,
     ativo        text          NOT NULL,

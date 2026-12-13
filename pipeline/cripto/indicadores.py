@@ -1,5 +1,4 @@
-"""Indicadores técnicos da camada Gold. Funções puras: recebem e devolvem DataFrame,
-sem banco e sem Prefect, para poderem ser testadas sozinhas."""
+"""Indicadores da Gold. Sem banco e sem Prefect: DataFrame entra, DataFrame sai."""
 
 import pandas as pd
 
@@ -11,12 +10,7 @@ DESVIOS_BOLLINGER = 2
 
 
 def rsi(fechamento: pd.Series, periodo: int = PERIODO_RSI) -> pd.Series:
-    """Índice de força relativa (RSI) de Wilder, de 0 a 100.
-
-    Compara a média das altas com a média das quedas. Acima de 70 costuma ser
-    lido como "subiu demais" (sobrecomprado); abaixo de 30, "caiu demais".
-    A média de Wilder é uma média exponencial com peso 1/periodo.
-    """
+    """RSI de Wilder (0 a 100). A suavização de Wilder é uma EWM com alpha = 1/periodo."""
     variacao = fechamento.diff()
     ganhos = variacao.clip(lower=0)
     perdas = -variacao.clip(upper=0)
@@ -24,15 +18,14 @@ def rsi(fechamento: pd.Series, periodo: int = PERIODO_RSI) -> pd.Series:
     media_perdas = perdas.ewm(alpha=1 / periodo, adjust=False, min_periods=periodo).mean()
 
     valor = 100 - 100 / (1 + media_ganhos / media_perdas)
-    # Sem nenhuma queda no período a divisão dá infinito: o RSI é 100.
+    # Só acontece se não houve nenhuma queda na série inteira (divisão por zero).
     valor = valor.where(media_perdas != 0, 100.0)
     return valor.where(media_ganhos.notna())
 
 
 def calcular_indicadores(velas: pd.DataFrame) -> pd.DataFrame:
-    """Recebe as velas fechadas de um ativo (colunas aberto_em e fechamento) e
-    devolve uma linha por vela com médias móveis, RSI e bandas de Bollinger.
-    As primeiras velas ficam sem alguns indicadores (NaN): ainda não há histórico."""
+    """Velas fechadas (aberto_em, fechamento) -> mesmas linhas com MM, RSI e Bollinger.
+    As primeiras ficam com NaN até ter histórico para cada indicador."""
     df = velas.sort_values("aberto_em").reset_index(drop=True).copy()
     fechamento = df["fechamento"].astype(float)
 

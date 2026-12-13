@@ -1,8 +1,8 @@
-"""Cliente da API pública da Binance (velas/klines) e conversão para a Silver.
+"""API pública da Binance (klines) e conversão da vela crua para a Silver.
 
-A API não pede chave. Cada vela vem como uma lista de 12 posições:
-[abertura_ms, abertura, máxima, mínima, fechamento, volume, fechamento_ms,
- volume_em_reais, negócios, ...]. Os preços vêm como texto.
+Cada vela é uma lista de 12 posições: [abertura_ms, abertura, máxima, mínima,
+fechamento, volume, fechamento_ms, volume_em_reais, negócios, ...], com os
+preços em texto.
 """
 
 from datetime import datetime, timezone
@@ -14,16 +14,15 @@ from cripto.config import BINANCE_URLS, TIMEOUT_HTTP_S
 
 
 class ErroTemporario(Exception):
-    """Falha que pode passar sozinha: rede, timeout, limite de chamadas (429), erro 5xx.
-    Só esse tipo de erro faz o Prefect tentar de novo."""
+    """Rede, timeout, 418/429 ou 5xx: vale tentar de novo."""
 
 
 class ErroPermanente(Exception):
-    """Falha que não passa tentando de novo, por exemplo um ativo que não existe (HTTP 400)."""
+    """Ex.: símbolo inválido (HTTP 400). Repetir não resolve."""
 
 
 def buscar_velas(ativo: str, intervalo: str, limite: int) -> tuple[list[list], str]:
-    """Devolve (velas, endereço que respondeu). Tenta cada endereço da Binance em ordem."""
+    """Devolve (velas, endereço que respondeu)."""
     ultimo_erro: Exception | None = None
     for base in BINANCE_URLS:
         try:
@@ -38,6 +37,7 @@ def buscar_velas(ativo: str, intervalo: str, limite: int) -> tuple[list[list], s
 
         if resposta.status_code == 200:
             return resposta.json(), base
+        # 418 é o bloqueio temporário de IP que a Binance aplica depois de muitos 429
         if resposta.status_code in (418, 429) or resposta.status_code >= 500:
             ultimo_erro = ErroTemporario(f"{base}: HTTP {resposta.status_code}")
             continue
@@ -51,7 +51,7 @@ def _instante(ms: int) -> datetime:
 
 
 def converter_vela(ativo: str, intervalo: str, k: list, agora: datetime) -> dict:
-    """Uma vela crua da API → um registro tipado da Silver."""
+    """`agora` é o horário da coleta (da Bronze), não o do processamento."""
     fechamento_ms = int(k[6])
     return {
         "ativo": ativo,
@@ -69,7 +69,7 @@ def converter_vela(ativo: str, intervalo: str, k: list, agora: datetime) -> dict
 
 
 def vela_valida(v: dict) -> bool:
-    """Regras de qualidade da Silver: preços positivos e coerentes entre si."""
+    """Preços positivos e coerentes (máxima e mínima cercam abertura e fechamento)."""
     return (
         v["minima"] > 0
         and v["maxima"] >= max(v["abertura"], v["fechamento"])

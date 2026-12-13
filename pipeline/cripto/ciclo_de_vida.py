@@ -1,10 +1,5 @@
-"""Hooks de ciclo de vida dos flows e a regra de retry das tasks.
-
-O Prefect chama os hooks quando o flow termina: on_completion (deu certo),
-on_failure (terminou com erro) e on_crashed (o processo morreu no meio).
-Eles fecham a linha da execução em controle.execucoes, para o histórico ficar
-no banco mesmo que a interface do Prefect seja apagada.
-"""
+"""Hooks dos flows (fecham a linha do run em controle.execucoes) e a condição
+de retry das tasks."""
 
 import psycopg
 
@@ -15,7 +10,7 @@ from cripto.binance import ErroTemporario
 def _registrar(flow_run, estado: str, state) -> None:
     try:
         banco.registrar_fim(str(flow_run.id), estado, state.message)
-    except Exception as erro:  # o hook não pode derrubar nada; só avisa
+    except Exception as erro:  # banco fora do ar: só registra no log do run
         print(f"Hook não conseguiu gravar o fim da execução: {erro}")
 
 
@@ -32,9 +27,8 @@ def ao_quebrar(flow, flow_run, state) -> None:
 
 
 def tentar_de_novo_se_temporario(task, task_run, state) -> bool:
-    """Decide se uma task com erro ganha nova tentativa. Só vale tentar de novo
-    quando o erro pode passar sozinho (API instável, limite de chamadas, banco
-    fora do ar por um instante). Ativo inexistente não passa: falha na hora."""
+    """retry_condition_fn: repete só erro que pode passar sozinho (API instável,
+    banco reiniciando). ErroPermanente e bug no código falham na primeira."""
     try:
         state.result()
     except (ErroTemporario, psycopg.OperationalError):

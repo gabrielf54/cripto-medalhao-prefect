@@ -1,9 +1,7 @@
-"""Leitura e gravação no banco do pipeline (schemas bronze, silver, gold, controle).
+"""Leituras e upserts no dados-db.
 
-Toda gravação é um UPSERT pela chave natural da tabela (INSERT ... ON CONFLICT).
-É isso que torna o pipeline idempotente: rodar de novo atualiza a linha que
-já existe em vez de criar outra. O RETURNING (xmax = 0) diz se a linha foi
-inserida (true) ou atualizada (false); linha que não mudou não volta.
+RETURNING (xmax = 0) é true quando o INSERT criou a linha e false quando caiu
+no DO UPDATE. Se o WHERE do DO UPDATE barrar a atualização, não volta linha.
 """
 
 from datetime import datetime
@@ -19,7 +17,7 @@ def conectar() -> psycopg.Connection:
     return psycopg.connect(url_banco(), connect_timeout=10)
 
 
-# ---------------------------------------------------------------- Bronze
+# --- Bronze
 
 def gravar_bronze(ativo: str, intervalo: str, janela: datetime, velas: list[list],
                   fonte: str, flow_run_id: str) -> str:
@@ -44,8 +42,8 @@ def gravar_bronze(ativo: str, intervalo: str, janela: datetime, velas: list[list
 
 
 def ler_bronze(ativo: str, intervalo: str, janela: datetime | None = None) -> list[tuple[datetime, list]]:
-    """Devolve (coletado_em, velas cruas) de uma janela, ou de todas as janelas em
-    ordem (a mais nova por último, para ela prevalecer no upsert da Silver)."""
+    """(coletado_em, velas cruas) de uma janela. Sem janela, todas, da mais antiga
+    para a mais nova: a mais nova tem que ser a última a passar pelo upsert."""
     filtro = "AND janela = %s" if janela is not None else ""
     parametros = (ativo, intervalo, janela) if janela is not None else (ativo, intervalo)
     with conectar() as conexao:
@@ -59,7 +57,7 @@ def ler_bronze(ativo: str, intervalo: str, janela: datetime | None = None) -> li
         ).fetchall()
 
 
-# ---------------------------------------------------------------- Silver
+# --- Silver
 
 def gravar_velas(velas: list[dict]) -> dict:
     """Upsert das velas. Vela fechada não muda mais, então só a aberta é atualizada."""
@@ -122,7 +120,7 @@ def ler_indicadores(ativo: str, intervalo: str) -> pd.DataFrame:
                                          "rsi_14", "bb_superior", "bb_inferior"])
 
 
-# ---------------------------------------------------------------- Gold
+# --- Gold
 
 COLUNAS_GOLD = ["fechamento", "mm_9", "mm_21", "rsi_14", "bb_media", "bb_superior", "bb_inferior"]
 
@@ -168,8 +166,7 @@ def gravar_indicadores(ativo: str, intervalo: str, df: pd.DataFrame) -> dict:
 
 
 def gravar_alertas(alertas: list[dict], flow_run_id: str) -> list[dict]:
-    """Insere os alertas que ainda não existem e devolve só os novos.
-    Um alerta repetido (mesmo ativo, vela e tipo) é ignorado pela chave única."""
+    """Devolve só os alertas que entraram agora; repetido cai no DO NOTHING."""
     novos = []
     with conectar() as conexao:
         for a in alertas:
@@ -188,8 +185,7 @@ def gravar_alertas(alertas: list[dict], flow_run_id: str) -> list[dict]:
 
 
 def alertas_a_notificar(horas: int) -> list[dict]:
-    """Alertas recentes que ainda não saíram para o celular (inclusive de execuções
-    anteriores em que a notificação falhou)."""
+    """Alertas ainda não enviados, inclusive os de runs em que o ntfy falhou."""
     with conectar() as conexao:
         linhas = conexao.execute(
             """
@@ -214,17 +210,16 @@ def painel() -> list[dict]:
         return [dict(zip(colunas, linha)) for linha in cursor.fetchall()]
 
 
-# ---------------------------------------------------------------- Reprocessamento
+# --- Reprocessamento
 
 def apagar_silver_gold(ativos: list[str], intervalo: str) -> None:
-    """Apaga Silver e Gold dos ativos para reconstruir a partir da Bronze.
-    Os alertas ficam: eles registram o que já foi avisado."""
+    """Os alertas não são apagados: eles registram o que já foi avisado."""
     with conectar() as conexao:
         conexao.execute("DELETE FROM gold.indicadores WHERE ativo = ANY(%s) AND intervalo = %s", (ativos, intervalo))
         conexao.execute("DELETE FROM silver.velas WHERE ativo = ANY(%s) AND intervalo = %s", (ativos, intervalo))
 
 
-# ---------------------------------------------------------------- Controle
+# --- Controle
 
 def registrar_inicio(flow_run_id: str, flow: str) -> None:
     with conectar() as conexao:

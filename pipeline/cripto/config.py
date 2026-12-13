@@ -11,15 +11,15 @@ ATIVOS_PADRAO = ["BTCBRL", "ETHBRL", "SOLBRL"]
 INTERVALO_PADRAO = "1h"
 LIMITE_VELAS = 200
 
-# A API de dados públicos da Binance tem dois endereços. Se o primeiro falhar,
-# a coleta tenta o segundo antes de gastar uma nova tentativa (retry).
+# data-api.binance.vision só serve dados públicos de mercado; o api.binance.com
+# fica de reserva e é tentado antes de gastar um retry.
 BINANCE_URLS = [
     "https://data-api.binance.vision",
     "https://api.binance.com",
 ]
 TIMEOUT_HTTP_S = 10
 
-# A janela da Bronze: execuções dentro dos mesmos 15 minutos gravam na mesma linha.
+# Runs dentro dos mesmos 15 min gravam na mesma linha da Bronze.
 JANELA_BRONZE_MIN = 15
 
 # Regras de alerta.

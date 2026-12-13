@@ -1,11 +1,7 @@
-"""Flow de reprocessamento: reconstrói Silver e Gold a partir da Bronze, sem chamar a API.
+"""Refaz Silver e Gold a partir da Bronze, sem chamar a API. Uso: depois de mudar
+uma validação ou um indicador. Sem agendamento (deployment reprocessamento/sob-demanda).
 
-Para que serve: se uma regra de validação ou o cálculo de um indicador mudar,
-basta rodar este flow para refazer as camadas com os dados crus já guardados.
-Também prova a idempotência: depois de rodar, Silver e Gold têm o mesmo número
-de linhas e os mesmos valores de antes.
-
-Sem agendamento: é disparado pela interface do Prefect (Run → Quick run).
+Se falhar no meio, Silver e Gold ficam incompletas; basta rodar de novo.
 """
 
 from prefect import flow, get_run_logger, runtime
