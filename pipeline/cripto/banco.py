@@ -20,23 +20,24 @@ def conectar() -> psycopg.Connection:
 # --- Bronze
 
 def gravar_bronze(ativo: str, intervalo: str, janela: datetime, velas: list[list],
-                  fonte: str, flow_run_id: str) -> str:
-    """Guarda a resposta crua da API. Mesma janela de 15 min = mesma linha."""
+                  fonte: str, flow_run_id: str, coletado_em: datetime) -> str:
+    """Guarda a resposta crua da API. Mesma janela de 15 min = mesma linha.
+    `coletado_em` é o instante da chamada à API, não o da gravação."""
     with conectar() as conexao:
         linha = conexao.execute(
             """
             INSERT INTO bronze.coleta_binance
-                (ativo, intervalo, janela, payload, qtd_velas, fonte, flow_run_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                (ativo, intervalo, janela, payload, qtd_velas, fonte, flow_run_id, coletado_em)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (ativo, intervalo, janela) DO UPDATE SET
                 payload = EXCLUDED.payload,
                 qtd_velas = EXCLUDED.qtd_velas,
                 fonte = EXCLUDED.fonte,
                 flow_run_id = EXCLUDED.flow_run_id,
-                coletado_em = now()
+                coletado_em = EXCLUDED.coletado_em
             RETURNING (xmax = 0)
             """,
-            (ativo, intervalo, janela, Jsonb(velas), len(velas), fonte, flow_run_id),
+            (ativo, intervalo, janela, Jsonb(velas), len(velas), fonte, flow_run_id, coletado_em),
         ).fetchone()
     return "inserida" if linha[0] else "sobrescrita"
 
@@ -221,8 +222,22 @@ def apagar_silver_gold(ativos: list[str], intervalo: str) -> None:
 
 # --- Controle
 
-def registrar_inicio(flow_run_id: str, flow: str) -> None:
+def registrar_inicio(flow_run_id: str, flow: str) -> int:
+    """Abre a linha do run e fecha as que ficaram 'rodando' para trás.
+
+    O pool roda um flow por vez, então qualquer outra linha 'rodando' é de um
+    run que morreu sem rodar o hook (worker ou banco caiu no meio). Devolve
+    quantas linhas foram fechadas assim."""
     with conectar() as conexao:
+        orfas = conexao.execute(
+            """
+            UPDATE controle.execucoes SET
+                estado = 'crash', fim = now(),
+                mensagem = 'Interrompido sem chegar ao fim; fechado pela execução seguinte'
+            WHERE estado = 'rodando' AND flow_run_id <> %s
+            """,
+            (flow_run_id,),
+        ).rowcount
         conexao.execute(
             """
             INSERT INTO controle.execucoes (flow_run_id, flow) VALUES (%s, %s)
@@ -230,6 +245,7 @@ def registrar_inicio(flow_run_id: str, flow: str) -> None:
             """,
             (flow_run_id, flow),
         )
+    return orfas
 
 
 def registrar_resumo(flow_run_id: str, resumo: dict) -> None:

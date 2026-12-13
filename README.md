@@ -67,6 +67,8 @@ bronze: ETHBRL ─► silver: ETHBRL ─► gold: ETHBRL ─► alertas: ETHBRL 
 bronze: SOLBRL ─► silver: SOLBRL ─► gold: SOLBRL ─► alertas: SOLBRL ─┘
 ```
 
+Antes e depois das cadeias, as tasks `controle-inicio` e `controle-resumo` abrem e fecham a linha do run em `controle.execucoes`.
+
 Quando a coleta de um ativo falha, as etapas seguintes dele ficam `NotReady` e os outros ativos seguem. O run termina `Failed` mesmo assim, com os ativos saudáveis já gravados (explico o motivo nas decisões).
 
 Existe ainda o flow `reprocessamento`, que reconstrói Silver e Gold a partir da Bronze sem chamar a API.
@@ -76,7 +78,7 @@ Existe ainda o flow `reprocessamento`, que reconstrói Silver e Gold a partir da
 - `prefect-db` (postgres:16-alpine): metadados do Prefect.
 - `prefect-server` (prefecthq/prefect:3.7.6-python3.12): API e interface na porta 4200.
 - `dados-db` (postgres:16-alpine): os dados do pipeline, exposto na porta 5433.
-- `deploy` (imagem do pipeline): roda uma vez e sai. Cria o work pool, registra os deployments e põe a primeira carga na fila.
+- `deploy` (imagem do pipeline): roda uma vez e sai. Cria o work pool, registra os deployments, cria a automation que marca como Crashed o run cujo worker morreu e põe a primeira carga na fila.
 - `worker` (imagem do pipeline): executa os runs da fila do pool `cripto`.
 
 ## Ferramentas
@@ -127,11 +129,11 @@ Para desligar, `docker compose down` mantém os dados e `docker compose down -v`
 | Requisito | Onde está |
 |---|---|
 | Agendamento | Deployment `pipeline-cripto/a-cada-15-min`, com `Cron("*/15 * * * *", timezone="America/Sao_Paulo")` em `pipeline/deploy.py` |
-| Resiliência | `retries=3` na coleta, com espera de 3, 6 e 12 s; `retry_condition_fn` que só repete erro temporário (rede, timeout, HTTP 429/5xx, banco fora do ar); fallback entre os dois endereços da Binance; um ativo com falha não para os outros; hooks `on_completion`, `on_failure` e `on_crashed` |
+| Resiliência | `retries=3` na coleta, com espera de 3, 6 e 12 s; `retry_condition_fn` que só repete erro temporário (rede, timeout, HTTP 429/5xx, banco fora do ar); fallback entre os dois endereços da Binance; um ativo com falha não para os outros; hooks `on_completion`, `on_failure` e `on_crashed`; heartbeat a cada 30 s e automation `run-sem-heartbeat-vira-crashed`, que destrava a fila quando o worker morre no meio de um run |
 | Idempotência | Upsert pela chave natural em todas as camadas, vela fechada imutável, Gold que só regrava valor alterado, alerta com chave única, notificação controlada por `notificado` |
 | Modularidade | Uma task por etapa e por ativo; regras puras (`indicadores.py`, `alertas.py`) separadas do banco (`banco.py`) e da API (`binance.py`) e testadas sem Prefect nem banco |
 | Persistência | Postgres `dados-db`, schemas `bronze`, `silver`, `gold` e `controle` |
-| Observabilidade | Interface do Prefect (runs, grafo, tentativas, logs), artifacts `painel-cripto` e `alertas-novos`, eventos `cripto.alerta.*` no Event Feed e o histórico em `controle.execucoes` |
+| Observabilidade | Interface do Prefect (runs, grafo, tentativas, logs, Automations), artifacts `painel-cripto` e `alertas-novos`, eventos `cripto.alerta.*` no Event Feed e o histórico em `controle.execucoes` |
 | Docker | `docker compose up -d --build` sobe tudo, inclusive o registro dos deployments |
 
 ## Demonstrações
@@ -153,7 +155,7 @@ gold:   0 novos, 0 alterados, 199 sem mudança
 alertas: 4 sinais nas últimas 24 h; 0 novos, 4 já estavam gravados
 ```
 
-A consulta "Prova de idempotência" do `consultas.sql` conta chaves repetidas em cada camada, e o resultado tem que ser zero.
+Contar chaves repetidas não provaria nada, porque a chave primária de cada tabela já impede repetição. A consulta "Prova de idempotência" do `consultas.sql` mostra, para as velas fechadas, os indicadores e os alertas, o número de linhas, o horário da última escrita e um hash dos valores. Rode antes e depois de disparar o pipeline: na mesma hora, as três colunas voltam iguais, ou seja, nenhuma linha definitiva foi reescrita. Numa hora nova, entra uma vela fechada por ativo.
 
 ### Resiliência
 
@@ -174,6 +176,17 @@ Erro permanente não gasta retry. Com um símbolo que não existe, a coleta falh
 ```bash
 docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min --params '{"ativos": ["BTCBRL", "XXXBRL"]}'
 ```
+
+Worker que morre no meio de um run. O run com `falhas_simuladas=3` leva uns 20 s por causa das esperas do retry, tempo de sobra para derrubar o worker:
+
+```bash
+docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min --param falhas_simuladas=3
+# com o run em Running na interface:
+docker compose kill worker && docker compose start worker
+docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min
+```
+
+O run morto fica `Running` por cerca de 90 s e vira `Crashed` com a mensagem "Run sem heartbeat por 90 s". Nesse meio-tempo o run novo fica `Late`, esperando a vaga do pool, e roda assim que ela é liberada. Ele também fecha como `crash` a linha que o run morto deixou em `controle.execucoes`.
 
 ### Reprocessamento
 
@@ -196,7 +209,7 @@ Guardar o dado cru separado do tratado é o que permite reprocessar sem depender
 ### Idempotência em cada camada
 
 - **Bronze:** a chave usa a janela de 15 minutos do horário *agendado* do run. Um retry, ou um disparo manual dentro da mesma janela, sobrescreve a mesma linha. Com isso a Bronze cresce no máximo 3 linhas a cada 15 minutos, por mais que alguém clique em *Run*.
-- **Silver:** a chave é a vela (ativo e horário de abertura). A API sempre devolve a vela da hora corrente ainda aberta, com o preço mudando, então o upsert só atualiza vela com `fechada = false`. Para decidir se uma vela fechou, o código compara o fim dela com o horário da coleta guardado na Bronze. Comparar com a hora do processamento marcaria como fechada, no reprocessamento, uma vela que foi coletada aberta.
+- **Silver:** a chave é a vela (ativo e horário de abertura). A API sempre devolve a vela da hora corrente ainda aberta, com o preço mudando, então o upsert só atualiza vela com `fechada = false`. Para decidir se uma vela fechou, o código compara o fim dela com o horário da coleta guardado na Bronze, anotado antes da chamada à API. Comparar com a hora do processamento marcaria como fechada, no reprocessamento, uma vela que foi coletada aberta.
 - **Gold:** recalcula os indicadores de todas as velas fechadas, mas só regrava a linha quando algum valor mudou (`IS DISTINCT FROM`). É por isso que o log mostra "0 alterados".
 - **Alertas:** a chave `(ativo, intervalo, vela, tipo)` com `ON CONFLICT DO NOTHING` impede gravar o mesmo sinal duas vezes.
 - **Notificação:** o alerta só vira `notificado = true` depois que o ntfy respondeu. Se o ntfy cair, os pendentes saem no run seguinte. A entrega é "pelo menos uma vez": se o envio der certo e a gravação do `notificado` falhar logo depois, aquele alerta sai de novo no próximo run. Para um aviso no celular, prefiro repetir a perder.
@@ -216,6 +229,16 @@ Se um ativo falha, os outros são gravados, mas o run fica vermelho na interface
 ### Um flow por vez
 
 O pool `cripto` tem limite de concorrência 1, para o pipeline agendado e o reprocessamento nunca escreverem nas mesmas tabelas ao mesmo tempo.
+
+### Worker que morre no meio do run
+
+Os hooks rodam dentro do processo do run. Se o worker morre, ninguém avisa o servidor, e o run fica `Running` para sempre. Com o pool limitado a um flow por vez, esse run ocupa a única vaga, e todos os seguintes, inclusive os agendados, ficam parados. Testei e foi o que aconteceu.
+
+A correção usa o heartbeat do Prefect. Cada run manda um evento `prefect.flow-run.heartbeat` a cada 30 s (`PREFECT_FLOWS_HEARTBEAT_FREQUENCY` no compose). A automation `run-sem-heartbeat-vira-crashed`, criada pelo `deploy.py`, espera depois de cada heartbeat outro heartbeat ou um estado final. Se nenhum dos dois chega em 90 s, ela muda o run para `Crashed`, e a fila volta a andar sozinha.
+
+O `deploy.py` roda de novo a cada `docker compose up` ou `start worker`, então ele só recria a automation quando a definição mudou. Recriá-la sempre faria ela esquecer os heartbeats que já tinha visto, justamente quando o worker acabou de morrer.
+
+Como o hook `on_crashed` não roda com o processo morto, a linha do run em `controle.execucoes` ficaria `rodando`. Por isso a task `controle-inicio` fecha como `crash` qualquer outra linha `rodando` que encontrar. Com um flow por vez, essa linha só pode ser de um run que morreu.
 
 ### Dois bancos
 
@@ -257,5 +280,6 @@ O worker executa o código que está na imagem (`/opt/pipeline`), e o `deploy` r
 - Os indicadores são para estudo, não recomendação de investimento.
 - A API pública tem limite de chamadas por minuto. Três ativos a cada 15 minutos ficam muito abaixo dele. Com dezenas de ativos, valeria um limite de concorrência por tag no Prefect.
 - A Gold recalcula todo o histórico do ativo a cada run. Para alguns milhares de velas isso é rápido; com anos de histórico, o certo seria calcular só a janela final.
+- Um run cujo worker morreu leva até 90 s para virar `Crashed` e liberar a fila, e a linha dele em `controle.execucoes` só é fechada pela execução seguinte.
 - O reprocessamento apaga Silver e Gold antes de reconstruir, sem transação única. Se ele falhar no meio, as duas camadas ficam incompletas até rodar de novo (a Bronze continua intacta, então é só disparar outra vez).
 - Próximos passos que eu faria: um painel no Metabase ou no Grafana sobre `gold.painel`, uma Automation do Prefect reagindo aos eventos `cripto.alerta.*` e outros intervalos de vela (15 min, 4 h).

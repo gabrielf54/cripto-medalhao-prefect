@@ -37,6 +37,23 @@ def janela_da_execucao() -> datetime:
                             second=0, microsecond=0)
 
 
+# Abrem e fecham a linha do run em controle.execucoes. São tasks para ganhar
+# retry se o banco piscar; fora de task, a falha derrubaria o run na hora.
+@task(name="controle-inicio", retries=2, retry_delay_seconds=5,
+      retry_condition_fn=tentar_de_novo_se_temporario)
+def registrar_inicio(nome_flow: str) -> None:
+    orfas = banco.registrar_inicio(str(runtime.flow_run.id), nome_flow)
+    if orfas:
+        get_run_logger().warning(f"{orfas} execução(ões) anterior(es) tinham ficado 'rodando' "
+                                 "(o run morreu sem rodar o hook); marcadas como crash")
+
+
+@task(name="controle-resumo", retries=2, retry_delay_seconds=5,
+      retry_condition_fn=tentar_de_novo_se_temporario)
+def registrar_resumo(resumo: dict) -> None:
+    banco.registrar_resumo(str(runtime.flow_run.id), resumo)
+
+
 @task(
     name="bronze-coletar",
     task_run_name="bronze: {ativo}",
@@ -51,8 +68,11 @@ def coletar_bronze(ativo: str, intervalo: str, limite: int, janela: datetime, fa
         # só para a demo de retry (parâmetro do deployment)
         raise ErroTemporario(f"{ativo}: falha simulada na tentativa {tentativa} (como um HTTP 503)")
 
+    # anotado antes da chamada: uma vela que fecha durante a chamada fica
+    # aberta e é corrigida na coleta seguinte, em vez de fechar incompleta
+    coletado_em = datetime.now(timezone.utc)
     velas, fonte = buscar_velas(ativo, intervalo, limite)
-    situacao = banco.gravar_bronze(ativo, intervalo, janela, velas, fonte, str(runtime.flow_run.id))
+    situacao = banco.gravar_bronze(ativo, intervalo, janela, velas, fonte, str(runtime.flow_run.id), coletado_em)
     logger.info(f"{ativo}: {len(velas)} velas de {fonte} na tentativa {tentativa}; "
                 f"linha da Bronze {situacao} (janela {janela:%d/%m %H:%M} UTC)")
     return {"velas": len(velas), "bronze": situacao}
@@ -135,7 +155,7 @@ def publicar_painel(novos_alertas: list[dict], com_falha: list[str]) -> None:
     ]
     for p in banco.painel():
         linhas.append(f"| {p['ativo']} | {p['vela_brt']:%d/%m %H:%M} | {numero_br(p['fechamento'])} | {numero_br(p['mm_9'])} "
-                      f"| {numero_br(p['mm_21'])} | {numero_br(p['rsi_14'])} | {p['tendencia']} | {p['leitura_rsi']} |")
+                      f"| {numero_br(p['mm_21'])} | {numero_br(p['rsi_14'])} | {p['tendencia'] or '-'} | {p['leitura_rsi']} |")
     texto = "# Painel cripto\n\n" + "\n".join(linhas)
     texto += f"\n\n**Alertas novos nesta execução:** {len(novos_alertas)}"
     if com_falha:
@@ -164,8 +184,7 @@ def pipeline_cripto(
     falhas_simuladas: int = 0,
 ) -> dict:
     logger = get_run_logger()
-    id_execucao = str(runtime.flow_run.id)
-    banco.registrar_inicio(id_execucao, "pipeline-cripto")
+    registrar_inicio("pipeline-cripto")
     janela = janela_da_execucao()
     logger.info(f"Ativos: {', '.join(ativos)} | velas de {intervalo} | janela da Bronze {janela:%d/%m %H:%M} UTC")
 
@@ -208,7 +227,7 @@ def pipeline_cripto(
         "velas_atualizadas": velas_atualizadas,
         "alertas_novos": len(novos_alertas),
     }
-    banco.registrar_resumo(id_execucao, resumo)
+    registrar_resumo(resumo)
     logger.info(f"Resumo: {resumo}")
 
     if not ativos_ok:

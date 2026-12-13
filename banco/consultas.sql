@@ -9,12 +9,26 @@ SELECT
     (SELECT count(*) FROM gold.indicadores)      AS gold_indicadores,
     (SELECT count(*) FROM gold.alertas)          AS gold_alertas;
 
-\echo '== Prova de idempotência: nenhuma chave repetida em nenhuma camada (tudo deve dar 0)'
-SELECT
-    (SELECT count(*) - count(DISTINCT (ativo, intervalo, janela))    FROM bronze.coleta_binance) AS bronze_repetidas,
-    (SELECT count(*) - count(DISTINCT (ativo, intervalo, aberto_em)) FROM silver.velas)          AS silver_repetidas,
-    (SELECT count(*) - count(DISTINCT (ativo, intervalo, aberto_em)) FROM gold.indicadores)      AS gold_repetidas,
-    (SELECT count(*) - count(DISTINCT (ativo, intervalo, aberto_em, tipo)) FROM gold.alertas)    AS alertas_repetidos;
+-- Chave repetida não tem como aparecer: a PK de cada tabela barra. A prova de
+-- idempotência é outra: rodar o pipeline de novo não reescreve o que já era
+-- definitivo. Rode esta consulta, dispare uma execução e rode de novo.
+\echo '== Prova de idempotência: rode antes e depois de uma nova execução'
+\echo '   Na mesma hora, tudo igual: linhas, última escrita e assinatura (hash dos valores).'
+\echo '   Numa hora nova, entra 1 vela fechada por ativo na Silver e na Gold.'
+SELECT 'silver: velas fechadas' AS camada, count(*) AS linhas,
+       max(atualizado_em) AT TIME ZONE 'America/Sao_Paulo' AS ultima_escrita,
+       left(md5(string_agg(concat_ws('|', ativo, aberto_em, abertura, maxima, minima, fechamento, volume),
+                           ',' ORDER BY ativo, aberto_em)), 12) AS assinatura
+FROM silver.velas WHERE fechada
+UNION ALL
+SELECT 'gold: indicadores', count(*), max(calculado_em) AT TIME ZONE 'America/Sao_Paulo',
+       left(md5(string_agg(concat_ws('|', ativo, aberto_em, fechamento, mm_9, mm_21, rsi_14, bb_superior, bb_inferior),
+                           ',' ORDER BY ativo, aberto_em)), 12)
+FROM gold.indicadores
+UNION ALL
+SELECT 'gold: alertas', count(*), max(criado_em) AT TIME ZONE 'America/Sao_Paulo',
+       left(md5(string_agg(concat_ws('|', ativo, aberto_em, tipo), ',' ORDER BY id)), 12)
+FROM gold.alertas;
 
 \echo '== Painel (camada Gold): última leitura de cada ativo'
 SELECT * FROM gold.painel;

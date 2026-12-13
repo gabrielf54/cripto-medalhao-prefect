@@ -16,7 +16,7 @@ CREATE TABLE bronze.coleta_binance (
     qtd_velas    integer     NOT NULL,
     fonte        text        NOT NULL,  -- qual endereço da Binance respondeu
     flow_run_id  uuid        NOT NULL,
-    coletado_em  timestamptz NOT NULL DEFAULT now(),
+    coletado_em  timestamptz NOT NULL DEFAULT now(),  -- instante da chamada à API
     PRIMARY KEY (ativo, intervalo, janela)
 );
 
@@ -83,7 +83,8 @@ SELECT DISTINCT ON (ativo, intervalo)
     rsi_14,
     round(bb_inferior, 2) AS bb_inferior,
     round(bb_superior, 2) AS bb_superior,
-    CASE WHEN mm_9 > mm_21 THEN 'alta' ELSE 'baixa' END AS tendencia,
+    CASE WHEN mm_9 > mm_21 THEN 'alta'
+         WHEN mm_9 < mm_21 THEN 'baixa' END AS tendencia,  -- vazio sem histórico
     CASE WHEN rsi_14 >= 70 THEN 'sobrecomprado'
          WHEN rsi_14 <= 30 THEN 'sobrevendido'
          ELSE 'neutro' END AS leitura_rsi

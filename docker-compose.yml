@@ -62,7 +62,8 @@ services:
       retries: 10
 
   # roda uma vez e sai: work pool (concorrência 1, para pipeline e
-  # reprocessamento não escreverem juntos), deployments e primeira carga
+  # reprocessamento não escreverem juntos), deployments, automation que
+  # derruba run sem heartbeat e primeira carga
   deploy:
     build: ./pipeline
     image: cripto-medalhao-pipeline:latest
@@ -90,6 +91,9 @@ services:
       PREFECT_API_URL: http://prefect-server:4200/api
       DADOS_DB_URL: postgresql://cripto:${DADOS_DB_PASSWORD:-cripto}@dados-db:5432/cripto
       NTFY_TOPICO: ${NTFY_TOPICO:-}
+      # cada run avisa que está vivo a cada 30 s; sem aviso por 90 s, a
+      # automation criada pelo deploy.py marca o run como Crashed
+      PREFECT_FLOWS_HEARTBEAT_FREQUENCY: "30"
     command: prefect worker start --pool cripto --name worker-cripto
 
 volumes:
