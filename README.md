@@ -1,24 +1,22 @@
-# Pipeline de cotações de criptomoedas: arquitetura medalhão com Prefect
+# cripto-medalhao-prefect
 
-Trabalho final da disciplina **Orquestração de Workflows** (pós-graduação em Engenharia de IA e MLOps, PUC Minas).
+Pipeline de cotações de Bitcoin, Ethereum e Solana em reais, com camadas Bronze, Silver e Gold no Postgres e orquestração no Prefect 3.
 
-O pipeline coleta, a cada 15 minutos, as cotações de Bitcoin, Ethereum e Solana em reais na API pública da Binance. Ele guarda os dados em três camadas (Bronze, Silver e Gold), calcula indicadores técnicos e gera alertas quando um sinal aparece. Tudo roda no Docker com um comando e é orquestrado pelo Prefect.
+Trabalho final de Orquestração de Workflows (pós em Engenharia de IA e MLOps, PUC Minas).
 
-> 🎥 **Vídeo de apresentação:** _link a preencher_ (YouTube não listado)
+🎥 **Vídeo de apresentação:** _link a preencher_ (YouTube, não listado)
 
----
+## O problema
 
-## 1. O problema
+Acompanhar cripto pelo app da corretora resolve o preço do momento, mas deixa três buracos:
 
-Quem acompanha criptomoedas costuma olhar o gráfico a toda hora para não perder um movimento importante. Esse acompanhamento manual tem três problemas:
+- não sobra histórico do que aconteceu, então não dá para conferir depois por que um sinal apareceu;
+- alguém precisa estar olhando, e o mercado não fecha de madrugada nem no fim de semana;
+- indicador calculado à mão ou em planilha sai cada vez de um jeito.
 
-- **Não tem histórico confiável.** O que se viu na tela não fica guardado, e não dá para conferir depois por que um sinal apareceu.
-- **Depende de alguém olhando.** O mercado de cripto funciona 24 horas por dia, 7 dias por semana.
-- **Os indicadores são calculados de cabeça ou em planilha,** sem garantia de que a conta é sempre a mesma.
+O pipeline faz esse acompanhamento sozinho. A cada 15 minutos ele busca na API pública da Binance as velas de 1 hora dos três ativos, guarda a resposta crua, trata os dados, calcula médias móveis, RSI e bandas de Bollinger e grava um alerta quando aparece um sinal. Cada alerta fica registrado uma vez só, junto com o horário da vela que o gerou. Se quiser, o alerta também chega no celular pelo ntfy.
 
-Este pipeline resolve isso. Ele busca as cotações sozinho, guarda o dado bruto e o dado tratado, calcula os indicadores sempre do mesmo jeito e registra cada alerta uma única vez, com o horário da vela que o gerou. Se a API falhar, ele tenta de novo. Se rodar duas vezes, não duplica nada.
-
-## 2. Arquitetura
+## Arquitetura
 
 ```mermaid
 flowchart LR
@@ -38,26 +36,26 @@ flowchart LR
         B --> S --> G --> A
     end
 
-    API -->|"1. coleta com retry"| B
+    API -->|"coleta com retry"| B
     FL -.->|orquestra| B & S & G & A
     A -->|"opcional"| N["ntfy.sh<br/>notificação no celular"]
     FL -->|"artifacts, logs, eventos"| UI["Interface do Prefect<br/>localhost:4200"]
 ```
 
-### As camadas
+### Camadas
 
-| Camada | Tabela | O que guarda | Chave (garante a idempotência) |
+| Camada | Tabela | Conteúdo | Chave do upsert |
 |---|---|---|---|
-| **Bronze** | `bronze.coleta_binance` | A resposta da API exatamente como chegou (JSON), uma por ativo a cada janela de 15 min | `(ativo, intervalo, janela)` |
-| **Silver** | `silver.velas` | Uma linha por vela, com tipos numéricos, validada (máxima ≥ mínima, preço > 0) e marcada como aberta ou fechada | `(ativo, intervalo, aberto_em)` |
-| **Gold** | `gold.indicadores` | Médias móveis de 9 e 21 velas, RSI de 14 e bandas de Bollinger (20 velas, 2 desvios), só sobre velas fechadas | `(ativo, intervalo, aberto_em)` |
-| **Gold** | `gold.alertas` | Sinais disparados: RSI cruzou 70 ou 30, médias se cruzaram, preço rompeu uma banda | `(ativo, intervalo, aberto_em, tipo)` |
-| **Gold** | `gold.painel` (view) | A última leitura de cada ativo, pronta para consumo | — |
-| Controle | `controle.execucoes` | Uma linha por execução, preenchida pelos hooks de ciclo de vida | `flow_run_id` |
+| Bronze | `bronze.coleta_binance` | JSON da API sem tratamento, uma linha por ativo a cada janela de 15 min | `(ativo, intervalo, janela)` |
+| Silver | `silver.velas` | Uma linha por vela, com tipos numéricos, validada (máxima ≥ mínima, preço > 0) e marcada como aberta ou fechada | `(ativo, intervalo, aberto_em)` |
+| Gold | `gold.indicadores` | Médias móveis de 9 e 21 velas, RSI de 14 e Bollinger (20 velas, 2 desvios), calculados só sobre velas fechadas | `(ativo, intervalo, aberto_em)` |
+| Gold | `gold.alertas` | Sinais: RSI cruzou 70 ou 30, médias se cruzaram, preço fechou fora de uma banda | `(ativo, intervalo, aberto_em, tipo)` |
+| Gold | `gold.painel` (view) | Última leitura de cada ativo | — |
+| Controle | `controle.execucoes` | Uma linha por run, fechada pelos hooks de ciclo de vida | `flow_run_id` |
 
 ### O flow `pipeline-cripto`
 
-Cada ativo tem a sua própria cadeia de tasks. As cadeias rodam **em paralelo** e, dentro de uma cadeia, cada etapa **espera a anterior** (`wait_for`):
+Cada ativo ganha a sua cadeia de tasks. As três cadeias rodam em paralelo (`.submit()`), e dentro de cada uma a etapa seguinte espera a anterior (`wait_for`):
 
 ```
 bronze: BTCBRL ─► silver: BTCBRL ─► gold: BTCBRL ─► alertas: BTCBRL ─┐
@@ -65,34 +63,27 @@ bronze: ETHBRL ─► silver: ETHBRL ─► gold: ETHBRL ─► alertas: ETHBRL 
 bronze: SOLBRL ─► silver: SOLBRL ─► gold: SOLBRL ─► alertas: SOLBRL ─┘
 ```
 
-Se a coleta de um ativo falhar, as etapas seguintes **daquele ativo** não rodam (ficam como `NotReady`), mas os outros ativos seguem normalmente. No fim, o run termina como `Failed` para chamar a atenção, com os ativos saudáveis já gravados.
+Quando a coleta de um ativo falha, as etapas seguintes dele ficam `NotReady` e os outros ativos seguem. O run termina `Failed` mesmo assim, com os ativos saudáveis já gravados (explico o motivo nas decisões).
 
-Há também um segundo flow, **`reprocessamento`**, que reconstrói Silver e Gold a partir da Bronze sem chamar a API (ver seção 6).
+Existe ainda o flow `reprocessamento`, que reconstrói Silver e Gold a partir da Bronze sem chamar a API.
 
-### Os containers
+### Containers
 
-| Serviço | Imagem | Papel |
-|---|---|---|
-| `prefect-db` | postgres:16-alpine | Metadados do Prefect (deployments, runs, logs) |
-| `prefect-server` | prefecthq/prefect:3.7.6 | API e interface web na porta 4200 |
-| `dados-db` | postgres:16-alpine | Dados do pipeline (bronze, silver, gold, controle), porta 5433 |
-| `deploy` | imagem do pipeline | Roda uma vez: cria o work pool, registra os deployments e dispara a primeira carga |
-| `worker` | imagem do pipeline | Pega as execuções da fila do work pool `cripto` e as executa |
+- `prefect-db` (postgres:16-alpine): metadados do Prefect.
+- `prefect-server` (prefecthq/prefect:3.7.6-python3.12): API e interface na porta 4200.
+- `dados-db` (postgres:16-alpine): os dados do pipeline, exposto na porta 5433.
+- `deploy` (imagem do pipeline): roda uma vez e sai. Cria o work pool, registra os deployments e põe a primeira carga na fila.
+- `worker` (imagem do pipeline): executa os runs da fila do pool `cripto`.
 
-## 3. Ferramentas e por que foram escolhidas
+## Ferramentas
 
-| Ferramenta | Por quê |
-|---|---|
-| **Prefect 3** | O pipeline é Python puro: cada etapa é uma função com `@task`, sem DSL nem operador. O Prefect dá de graça retries com espera progressiva, a condição de retry (só tenta de novo quando faz sentido), hooks de ciclo de vida, artifacts e eventos. A interface mostra cada tentativa, o que ajuda a provar a resiliência. |
-| **Binance (API pública)** | Não pede cadastro nem chave, funciona 24/7 e tem pares em reais. Tem dois endereços públicos, o que permite um fallback. |
-| **PostgreSQL** | O `INSERT ... ON CONFLICT` (upsert) torna a idempotência simples e verificável. O `jsonb` guarda a resposta crua na Bronze. Os schemas separam as camadas no mesmo banco. |
-| **pandas** | Médias móveis, RSI e Bollinger ficam em poucas linhas legíveis (`rolling`, `ewm`). |
-| **Docker Compose** | Sobe os cinco serviços com um comando, na ordem certa, usando `depends_on` com healthcheck. |
-| **ntfy.sh** (opcional) | Notificação no celular sem cadastro, ligada por uma variável de ambiente. |
+O orquestrador é o **Prefect 3**; a comparação com o Airflow está nas decisões técnicas. Os dados ficam no **PostgreSQL**: o `INSERT ... ON CONFLICT` resolve a idempotência direto no banco, o `jsonb` guarda a resposta crua da Bronze e cada camada vira um schema. Os indicadores saem do **pandas** (`rolling` e `ewm`), em poucas linhas fáceis de conferir contra a definição.
 
-## 4. Como executar do zero
+A fonte é a **API pública da Binance**, que não pede cadastro nem chave, tem pares em reais e oferece dois endereços, o que deu para aproveitar como fallback. O **Docker Compose** sobe os cinco serviços na ordem certa com `depends_on` e healthcheck. O **ntfy.sh** é opcional e manda a notificação para o celular sem precisar criar conta.
 
-Pré-requisito: **Docker** com Docker Compose (Docker Desktop no Windows ou Mac). As portas **4200** e **5433** precisam estar livres.
+## Como rodar do zero
+
+Precisa do Docker com Compose (no Windows ou Mac, o Docker Desktop) e das portas 4200 e 5433 livres.
 
 ```bash
 git clone https://github.com/gabrielf54/cripto-medalhao-prefect.git
@@ -100,154 +91,167 @@ cd cripto-medalhao-prefect
 docker compose up -d --build
 ```
 
-Só isso. Não precisa criar `.env`: todas as variáveis têm valor padrão. Em cerca de 1 minuto:
-
-1. Os dois bancos e o Prefect server sobem e ficam *healthy*.
-2. O serviço `deploy` cria o work pool, registra os deployments e coloca a primeira carga na fila. Depois ele sai com código 0.
-3. O `worker` executa a primeira carga. Depois disso, o agendamento roda o pipeline a cada 15 minutos.
-
-Para acompanhar:
+O `.env` é opcional, porque todas as variáveis têm valor padrão. Em mais ou menos um minuto, os bancos e o Prefect server ficam *healthy*, o `deploy` registra tudo e sai com código 0, e o `worker` executa a primeira carga. A partir daí o agendamento roda a cada 15 minutos.
 
 ```bash
-docker compose ps                 # deploy "Exited (0)", os outros "Up"
-docker compose logs -f worker     # logs das execuções em tempo real
+docker compose ps -a              # deploy "Exited (0)", os outros "Up"
+docker compose logs -f worker     # logs dos runs
 ```
 
-**Interface do Prefect:** http://localhost:4200, em *Runs* (execuções), *Deployments* (agendamento) e *Artifacts* (painel e alertas).
+Na interface (http://localhost:4200), os runs ficam em *Runs*, o agendamento em *Deployments* e o painel em *Artifacts*.
 
-**Dados de cada camada:**
+Para ver o que tem em cada camada:
 
 ```bash
 docker compose exec dados-db psql -U cripto -d cripto -f /banco/consultas.sql
 ```
 
-> No Git Bash do Windows, coloque `MSYS_NO_PATHCONV=1` antes do comando para o caminho `/banco/...` não ser convertido.
+> No Git Bash do Windows, coloque `MSYS_NO_PATHCONV=1` antes do comando. Sem isso, o Git Bash converte `/banco/...` num caminho do Windows e o psql não acha o arquivo.
 
-**Testes automatizados** (indicadores, regras de alerta e conversão das velas):
+Testes (indicadores, regras de alerta e conversão das velas):
 
 ```bash
 docker compose run --rm --no-deps worker pytest -q
 ```
 
-**Desligar:** `docker compose down` mantém os dados; `docker compose down -v` apaga tudo para começar do zero.
+Para desligar, `docker compose down` mantém os dados e `docker compose down -v` apaga tudo.
 
-**Notificação no celular (opcional):** instale o app [ntfy](https://ntfy.sh) e assine um tópico com um nome difícil de adivinhar. Depois copie `.env.example` para `.env`, coloque o nome do tópico em `NTFY_TOPICO` e rode `docker compose up -d` de novo.
+**Alerta no celular (opcional):** instale o app [ntfy](https://ntfy.sh), assine um tópico com nome difícil de adivinhar, copie `.env.example` para `.env`, preencha `NTFY_TOPICO` e rode `docker compose up -d` de novo.
 
-## 5. Como cada requisito do trabalho é atendido
+## Requisitos do trabalho
 
 | Requisito | Onde está |
 |---|---|
-| **Agendamento** | Deployment `pipeline-cripto/a-cada-15-min` com `Cron("*/15 * * * *", timezone="America/Sao_Paulo")`, registrado em `pipeline/deploy.py` |
-| **Resiliência** | `retries=3` com espera progressiva (3 s, 6 s, 12 s) na coleta. `retry_condition_fn` só tenta de novo em erro temporário (rede, timeout, HTTP 429/5xx, banco fora do ar) e falha na hora em erro permanente (ativo inexistente). Fallback entre os dois endereços da Binance. Falha de um ativo não para os outros. Hooks `on_completion`, `on_failure` e `on_crashed` registram cada execução. |
-| **Idempotência** | Upsert pela chave natural em todas as camadas. Vela fechada nunca é reescrita. Gold só regrava se algum valor mudou. Alerta tem chave única. Notificação é uma caixa de saída (`notificado`). Ver seção 6. |
-| **Modularidade** | Uma task por etapa e por ativo. Regras puras (`indicadores.py`, `alertas.py`) separadas do acesso ao banco (`banco.py`) e da API (`binance.py`), testadas sem Prefect nem banco. |
-| **Persistência** | Postgres `dados-db`, com os schemas `bronze`, `silver`, `gold` e `controle` |
-| **Observabilidade** | Interface do Prefect: runs, grafo de tasks, cada tentativa e logs. Artifact `painel-cripto` (tabela com a última leitura) e `alertas-novos`. Eventos `cripto.alerta.*` no Event Feed. Tabela `controle.execucoes` com o histórico no próprio banco. |
-| **Dockerizado** | `docker compose up -d --build` sobe tudo, incluindo o registro dos deployments |
+| Agendamento | Deployment `pipeline-cripto/a-cada-15-min`, com `Cron("*/15 * * * *", timezone="America/Sao_Paulo")` em `pipeline/deploy.py` |
+| Resiliência | `retries=3` na coleta, com espera de 3, 6 e 12 s; `retry_condition_fn` que só repete erro temporário (rede, timeout, HTTP 429/5xx, banco fora do ar); fallback entre os dois endereços da Binance; um ativo com falha não para os outros; hooks `on_completion`, `on_failure` e `on_crashed` |
+| Idempotência | Upsert pela chave natural em todas as camadas, vela fechada imutável, Gold que só regrava valor alterado, alerta com chave única, notificação controlada por `notificado` |
+| Modularidade | Uma task por etapa e por ativo; regras puras (`indicadores.py`, `alertas.py`) separadas do banco (`banco.py`) e da API (`binance.py`) e testadas sem Prefect nem banco |
+| Persistência | Postgres `dados-db`, schemas `bronze`, `silver`, `gold` e `controle` |
+| Observabilidade | Interface do Prefect (runs, grafo, tentativas, logs), artifacts `painel-cripto` e `alertas-novos`, eventos `cripto.alerta.*` no Event Feed e o histórico em `controle.execucoes` |
+| Docker | `docker compose up -d --build` sobe tudo, inclusive o registro dos deployments |
 
-## 6. Demonstrações
+## Demonstrações
 
-As demonstrações abaixo são as mesmas do vídeo. Todas podem ser feitas pela interface (*Deployments → pipeline-cripto → Run → Custom run*, alterando os parâmetros) ou pelo terminal.
+São as mesmas do vídeo. Dá para fazer pela interface (*Deployments → pipeline-cripto → Run → Custom run*, mudando os parâmetros) ou pelo terminal.
 
-### Idempotência: rodar de novo não duplica
+### Idempotência
 
 ```bash
 docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min
 ```
 
-Na primeira carga, o log mostra `200 novas` na Silver e `199 novos` na Gold por ativo. Rodando de novo:
+Na primeira carga, cada ativo grava 200 velas na Silver e 199 linhas na Gold (a vela da hora corrente ainda está aberta e fica fora da Gold). Rodando de novo:
 
 ```
 bronze: linha da Bronze sobrescrita (janela 13/12 14:45 UTC)
-silver: 0 novas, 1 atualizadas, 199 sem mudança     ← só a vela da hora corrente, ainda aberta
+silver: 0 novas, 1 atualizadas, 199 sem mudança     ← só a vela aberta
 gold:   0 novos, 0 alterados, 199 sem mudança
 alertas: 4 sinais nas últimas 24 h; 0 novos, 4 já estavam gravados
 ```
 
-A consulta "Prova de idempotência" do `consultas.sql` conta as chaves repetidas em cada camada. O resultado tem que ser zero.
+A consulta "Prova de idempotência" do `consultas.sql` conta chaves repetidas em cada camada, e o resultado tem que ser zero.
 
-### Resiliência: a API falha e o pipeline se recupera
+### Resiliência
 
-O parâmetro `falhas_simuladas` faz a coleta falhar nas primeiras N tentativas, como se a API devolvesse HTTP 503:
+O parâmetro `falhas_simuladas` faz a coleta falhar nas N primeiras tentativas com o mesmo erro de um HTTP 503:
 
 ```bash
-# falha 2 vezes e se recupera na 3ª tentativa: run Completed
+# falha 2 vezes, passa na 3ª: run Completed
 docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min --param falhas_simuladas=2
 
-# falha mais vezes que o limite de retries: run Failed, hook on_failure registra
+# falha mais vezes que o limite: run Failed, e o hook on_failure registra
 docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min --param falhas_simuladas=5
 ```
 
-Na interface, a task `bronze: BTCBRL` mostra `Retry 1/3 will start 3 second(s) from now`, depois `Retry 2/3 ... 6 second(s)`, e por fim `200 velas ... na tentativa 3`.
+Na interface, a task `bronze: BTCBRL` mostra `Retry 1/3 will start 3 second(s) from now`, depois `Retry 2/3 ... 6 second(s)` e por fim `200 velas ... na tentativa 3`.
 
-**Erro permanente não gasta retry.** Com um ativo que não existe, a coleta falha na hora (HTTP 400), as etapas seguintes daquele ativo ficam `NotReady` e o BTC é gravado normalmente:
+Erro permanente não gasta retry. Com um símbolo que não existe, a coleta falha na primeira tentativa (HTTP 400), as etapas seguintes daquele ativo ficam `NotReady` e o BTC é gravado normalmente:
 
 ```bash
 docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min --params '{"ativos": ["BTCBRL", "XXXBRL"]}'
 ```
 
-### Reprocessamento: a Bronze reconstrói tudo
+### Reprocessamento
 
 ```bash
 docker compose exec worker prefect deployment run reprocessamento/sob-demanda
 ```
 
-O flow apaga Silver e Gold e as reconstrói só com o que está na Bronze, sem chamar a API. O número de linhas e os valores voltam iguais. É assim que se aplicaria uma mudança numa regra de validação ou num indicador.
+O flow apaga Silver e Gold e refaz as duas só com o que está na Bronze. As contagens e os valores voltam iguais aos de antes.
 
-## 7. Decisões técnicas
+## Decisões técnicas
 
-**Por que Prefect e não Airflow.** O pipeline é pequeno, escrito em Python, e o que importa nele é a resiliência de cada chamada à API. No Prefect, retry, condição de retry, espera progressiva e hooks são parâmetros do decorador da função. O fluxo é dinâmico: uma cadeia por ativo, montada a partir do parâmetro `ativos`, sem precisar declarar uma DAG fixa. O Airflow resolveria o mesmo problema, mas com mais infraestrutura (scheduler, webserver, triggerer e, para paralelismo, Celery com Redis), e faz mais sentido quando há muitos pipelines e equipes diferentes. Aqui o Prefect entrega a mesma observabilidade com cinco containers leves.
+### Prefect em vez de Airflow
 
-**Por que a arquitetura medalhão.** Separar o dado bruto (Bronze) do tratado (Silver) e do pronto para consumo (Gold) permite **reprocessar sem depender da fonte**. Se o cálculo do RSI mudar, o flow `reprocessamento` refaz Silver e Gold a partir da Bronze. A Bronze também é a prova do que a API devolveu em cada momento.
+Escolhi o Prefect porque o pipeline é pequeno, todo em Python, e a parte delicada é a chamada à API. No Prefect, retry, condição de retry, espera progressiva e hooks são parâmetros do decorador, e o flow é montado em tempo de execução: uma cadeia para cada ativo da lista `ativos`, sem DAG fixa. O Airflow resolveria o problema também, só que com mais peças (scheduler, webserver, triggerer e, para paralelismo, Celery com Redis). Ele compensa quando há muitos pipelines e equipes. Para um pipeline só, cinco containers leves bastam.
 
-**Estratégia de idempotência, camada por camada.**
-- *Bronze:* a chave é a janela de 15 minutos do horário **agendado** do run, não o horário real. Um retry do mesmo run, ou um disparo manual na mesma janela, sobrescreve a mesma linha. A Bronze cresce no máximo 3 linhas a cada 15 minutos, e não a cada clique.
-- *Silver:* a chave é a vela (ativo + horário de abertura). A API sempre devolve a vela da hora corrente ainda aberta, com o preço mudando. O upsert só atualiza a vela que ainda está aberta (`WHERE fechada = false`). Vela fechada é imutável. Uma vela é considerada "fechada" comparando o fim dela com o **horário da coleta** guardado na Bronze, e não com o horário do processamento. Isso evita marcar como fechada uma vela coletada um segundo antes de a hora virar.
-- *Gold:* recalcula os indicadores de todo o histórico de velas fechadas, mas só regrava a linha se algum valor mudou (`IS DISTINCT FROM`). Por isso o log consegue mostrar "0 alterados".
-- *Alertas:* a chave única `(ativo, intervalo, vela, tipo)` com `ON CONFLICT DO NOTHING` garante que o mesmo sinal nunca é registrado duas vezes, por mais que o pipeline rode.
-- *Notificação:* o alerta só é marcado como `notificado` depois que o envio deu certo. Se o ntfy estiver fora do ar, a próxima execução envia os pendentes. Nenhum alerta é perdido e nenhum sai duas vezes.
+### Medalhão
 
-**Alerta só no cruzamento.** As regras comparam a vela com a anterior e disparam quando a condição **começa** (o RSI passou de 69 para 72), e não enquanto ela dura. Um ativo que passa 10 horas sobrecomprado gera um alerta, e não dez.
+Guardar o dado cru separado do tratado é o que permite reprocessar sem depender da fonte. Se eu mudar o cálculo do RSI amanhã, o flow `reprocessamento` refaz Silver e Gold com o que já está na Bronze. A Bronze também serve de registro do que a API devolveu em cada coleta.
 
-**Retry só quando faz sentido.** Tentar de novo um HTTP 400 (ativo inexistente) só atrasa a falha. A `retry_condition_fn` separa `ErroTemporario` (rede, 429, 5xx, banco indisponível) de `ErroPermanente`. Antes de gastar uma tentativa, a coleta ainda tenta o segundo endereço da Binance.
+### Idempotência em cada camada
 
-**Falha parcial termina como Failed.** Se só um ativo falha, os outros são gravados, mas o run fica vermelho na interface. Um run verde com um ativo faltando passaria despercebido.
+- **Bronze:** a chave usa a janela de 15 minutos do horário *agendado* do run. Um retry, ou um disparo manual dentro da mesma janela, sobrescreve a mesma linha. Com isso a Bronze cresce no máximo 3 linhas a cada 15 minutos, por mais que alguém clique em *Run*.
+- **Silver:** a chave é a vela (ativo e horário de abertura). A API sempre devolve a vela da hora corrente ainda aberta, com o preço mudando, então o upsert só atualiza vela com `fechada = false`. Para decidir se uma vela fechou, o código compara o fim dela com o horário da coleta guardado na Bronze. Comparar com a hora do processamento marcaria como fechada, no reprocessamento, uma vela que foi coletada aberta.
+- **Gold:** recalcula os indicadores de todas as velas fechadas, mas só regrava a linha quando algum valor mudou (`IS DISTINCT FROM`). É por isso que o log mostra "0 alterados".
+- **Alertas:** a chave `(ativo, intervalo, vela, tipo)` com `ON CONFLICT DO NOTHING` impede gravar o mesmo sinal duas vezes.
+- **Notificação:** o alerta só vira `notificado = true` depois que o ntfy respondeu. Se o ntfy cair, os pendentes saem no run seguinte. A entrega é "pelo menos uma vez": se o envio der certo e a gravação do `notificado` falhar logo depois, aquele alerta sai de novo no próximo run. Para um aviso no celular, prefiro repetir a perder.
 
-**Um flow por vez no work pool.** O pool `cripto` tem limite de concorrência 1. Assim o pipeline agendado e o reprocessamento nunca escrevem nas mesmas tabelas ao mesmo tempo.
+### Alerta só no cruzamento
 
-**Dois bancos.** O Postgres do Prefect guarda metadados do orquestrador. O `dados-db` guarda dados de negócio. Apagar ou atualizar o Prefect não mexe nos dados, e o histórico de execuções fica também em `controle.execucoes`.
+As regras comparam a vela com a anterior e disparam quando a condição começa, como no RSI que passa de 69 para 72. Um ativo que passa dez horas sobrecomprado gera um alerta só.
 
-**Código dentro da imagem.** O worker executa o código que está na imagem (`/opt/pipeline`), e o serviço `deploy` registra os deployments a partir da mesma imagem. Assim, o que foi registrado é exatamente o que roda. Mudou o código, refaça o build.
+### Retry só quando adianta
 
-## 8. Estrutura do repositório
+Repetir um HTTP 400 (símbolo inválido) só atrasa a falha. A `retry_condition_fn` separa `ErroTemporario` (rede, 418/429, 5xx, banco indisponível) de `ErroPermanente`. Antes de gastar uma tentativa, a coleta ainda tenta o segundo endereço da Binance.
+
+### Falha parcial termina como Failed
+
+Se um ativo falha, os outros são gravados, mas o run fica vermelho na interface. Um run verde com um ativo faltando passaria despercebido.
+
+### Um flow por vez
+
+O pool `cripto` tem limite de concorrência 1, para o pipeline agendado e o reprocessamento nunca escreverem nas mesmas tabelas ao mesmo tempo.
+
+### Dois bancos
+
+O Postgres do Prefect guarda os metadados do orquestrador e o `dados-db` guarda os dados. Dá para apagar ou atualizar o Prefect sem mexer nos dados, e o histórico de execuções também fica em `controle.execucoes`.
+
+### Código dentro da imagem
+
+O worker executa o código que está na imagem (`/opt/pipeline`), e o `deploy` registra os deployments a partir da mesma imagem. O que foi registrado é o que roda. A contrapartida: mudou o código, precisa refazer o build.
+
+## Estrutura do repositório
 
 ```
 ├── docker-compose.yml          # os 5 serviços
 ├── .env.example                # variáveis opcionais (senhas, tópico do ntfy)
 ├── banco/
-│   ├── init.sql                # schemas e tabelas das camadas
-│   └── consultas.sql           # consultas para acompanhar e provar a idempotência
+│   ├── init.sql                # schemas e tabelas
+│   └── consultas.sql           # consultas de acompanhamento e prova de idempotência
 └── pipeline/
     ├── Dockerfile              # imagem do worker e do deploy
     ├── requirements.txt
     ├── deploy.py               # registra os deployments e dispara a primeira carga
     ├── flows/
-    │   ├── pipeline.py         # flow principal: tasks bronze, silver, gold, alertas
+    │   ├── pipeline.py         # flow principal
     │   └── reprocessamento.py  # reconstrói Silver e Gold a partir da Bronze
     ├── cripto/
     │   ├── config.py           # ativos, intervalo, limites das regras
     │   ├── binance.py          # cliente da API, conversão e validação das velas
-    │   ├── banco.py            # todas as leituras e upserts
-    │   ├── indicadores.py      # médias móveis, RSI, Bollinger (funções puras)
-    │   ├── alertas.py          # regras de alerta (funções puras)
-    │   ├── ciclo_de_vida.py    # hooks e a condição de retry
-    │   └── notificacao.py      # envio ao ntfy.sh
+    │   ├── banco.py            # leituras e upserts
+    │   ├── indicadores.py      # médias móveis, RSI, Bollinger
+    │   ├── alertas.py          # regras de alerta
+    │   ├── ciclo_de_vida.py    # hooks e condição de retry
+    │   ├── notificacao.py      # envio ao ntfy.sh
+    │   └── formato.py          # números no formato brasileiro
     └── tests/                  # 16 testes (pytest)
 ```
 
-## 9. Limitações e próximos passos
+## Limitações
 
-- Os indicadores servem para estudo e não são recomendação de investimento.
-- A API pública tem limite de chamadas por minuto. Com 3 ativos a cada 15 minutos, o uso fica muito abaixo do limite. Para dezenas de ativos, valeria um limite de concorrência por tag no Prefect.
-- A Gold recalcula todo o histórico do ativo a cada execução. Isso é simples e correto para alguns milhares de velas. Para anos de histórico, valeria calcular só a janela final.
-- Próximos passos possíveis: um painel no Metabase ou no Grafana sobre `gold.painel`; uma Automation do Prefect reagindo aos eventos `cripto.alerta.*`; mais ativos e intervalos (15 min, 4 h).
+- Os indicadores são para estudo, não recomendação de investimento.
+- A API pública tem limite de chamadas por minuto. Três ativos a cada 15 minutos ficam muito abaixo dele. Com dezenas de ativos, valeria um limite de concorrência por tag no Prefect.
+- A Gold recalcula todo o histórico do ativo a cada run. Para alguns milhares de velas isso é rápido; com anos de histórico, o certo seria calcular só a janela final.
+- O reprocessamento apaga Silver e Gold antes de reconstruir, sem transação única. Se ele falhar no meio, as duas camadas ficam incompletas até rodar de novo (a Bronze continua intacta, então é só disparar outra vez).
+- Próximos passos que eu faria: um painel no Metabase ou no Grafana sobre `gold.painel`, uma Automation do Prefect reagindo aos eventos `cripto.alerta.*` e outros intervalos de vela (15 min, 4 h).
