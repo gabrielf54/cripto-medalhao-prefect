@@ -1,0 +1,107 @@
+# Pipeline de cotações de criptomoedas em camadas (Bronze → Silver → Gold),
+# orquestrado pelo Prefect.
+#
+#   docker compose up -d --build
+#   UI do Prefect: http://localhost:4200
+#
+# Não precisa de .env: todas as variáveis têm valor padrão. Para trocar senhas
+# ou ligar a notificação no celular, copie .env.example para .env.
+
+name: cripto-medalhao
+
+services:
+  # Banco de metadados do Prefect: deployments, runs, logs, artifacts.
+  prefect-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: prefect
+      POSTGRES_PASSWORD: ${PREFECT_DB_PASSWORD:-prefect}
+      POSTGRES_DB: prefect
+    volumes:
+      - prefect_metadados:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prefect -d prefect"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Prefect server: API + interface web. Guarda o estado, não executa flows.
+  prefect-server:
+    image: prefecthq/prefect:3.7.6-python3.12
+    restart: unless-stopped
+    depends_on:
+      prefect-db:
+        condition: service_healthy
+    environment:
+      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://prefect:${PREFECT_DB_PASSWORD:-prefect}@prefect-db:5432/prefect
+      PREFECT_SERVER_API_HOST: "0.0.0.0"
+      PREFECT_UI_API_URL: "http://localhost:4200/api"
+    command: prefect server start --host 0.0.0.0
+    ports:
+      - "4200:4200"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Banco de dados do pipeline (o "lakehouse"): schemas bronze, silver, gold
+  # e controle. Separado do banco do Prefect para não misturar dado de negócio
+  # com metadado do orquestrador. O init.sql cria as tabelas no primeiro start.
+  dados-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cripto
+      POSTGRES_PASSWORD: ${DADOS_DB_PASSWORD:-cripto}
+      POSTGRES_DB: cripto
+    ports:
+      - "5433:5432"
+    volumes:
+      - dados_cripto:/var/lib/postgresql/data
+      - ./banco/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./banco:/banco:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cripto -d cripto"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Roda uma vez e sai: cria o work pool, registra os deployments (com o
+  # agendamento) e dispara a primeira carga. Pode rodar de novo sem problema.
+  # O pool roda um flow por vez: pipeline e reprocessamento nunca mexem nas
+  # mesmas tabelas ao mesmo tempo.
+  deploy:
+    build: ./pipeline
+    image: cripto-medalhao-pipeline:latest
+    restart: "no"
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+      dados-db:
+        condition: service_healthy
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+    command: >
+      bash -c "prefect work-pool create cripto --type process --overwrite
+      && prefect work-pool set-concurrency-limit cripto 1
+      && python deploy.py"
+
+  # Executa os flows. Pega da fila do pool "cripto" as execuções agendadas ou
+  # disparadas pela interface e roda cada uma como um processo.
+  worker:
+    image: cripto-medalhao-pipeline:latest
+    restart: unless-stopped
+    depends_on:
+      deploy:
+        condition: service_completed_successfully
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      DADOS_DB_URL: postgresql://cripto:${DADOS_DB_PASSWORD:-cripto}@dados-db:5432/cripto
+      NTFY_TOPICO: ${NTFY_TOPICO:-}
+    command: prefect worker start --pool cripto --name worker-cripto
+
+volumes:
+  prefect_metadados:
+  dados_cripto:
