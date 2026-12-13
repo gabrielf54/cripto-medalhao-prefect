@@ -16,6 +16,10 @@ Acompanhar cripto pelo app da corretora resolve o preço do momento, mas deixa t
 
 O pipeline faz esse acompanhamento sozinho. A cada 15 minutos ele busca na API pública da Binance as velas de 1 hora dos três ativos, guarda a resposta crua, trata os dados, calcula médias móveis, RSI e bandas de Bollinger e grava um alerta quando aparece um sinal. Cada alerta fica registrado uma vez só, junto com o horário da vela que o gerou. Se quiser, o alerta também chega no celular pelo ntfy.
 
+### Por que esse tema
+
+O pipeline financeiro estava entre as sugestões do enunciado, e o formato (API externa → Prefect → Postgres) era parecido com o da Atividade 03, que eu já tinha feito. O que me fez ficar com ele foi que cripto força os requisitos da disciplina a aparecerem de verdade. A API é pública e funciona 24 horas, então dá para ver o agendamento rodando a qualquer hora, inclusive no fim de semana. A vela da hora corrente muda a cada coleta, o que obriga a decidir o que ainda pode ser atualizado e o que já é definitivo, e isso é o centro da idempotência aqui. E API externa falha de vez em quando, o que dá motivo real para o retry e para separar erro temporário de erro permanente.
+
 ## Arquitetura
 
 ```mermaid
