@@ -1,9 +1,5 @@
-"""Regras de alerta. Funções puras, testadas em tests/test_alertas.py.
-
-Cada regra olha a vela e a anterior e só dispara no momento em que a condição
-começa (o "cruzamento"). Assim um ativo que passa 10 horas sobrecomprado gera
-um alerta, não dez.
-"""
+"""Regras de alerta. Cada regra compara a vela com a anterior e só dispara
+na vela em que a condição começa (RSI saiu de 69 para 72, por exemplo)."""
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -11,10 +7,11 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from cripto.config import FUSO, RSI_SOBRECOMPRA, RSI_SOBREVENDA
+from cripto.formato import numero_br
 
 
 def _preco(valor: float) -> str:
-    return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"R$ {numero_br(valor)}"
 
 
 def _regras(ativo: str, anterior: pd.Series, atual: pd.Series) -> list[tuple[str, float, str]]:
