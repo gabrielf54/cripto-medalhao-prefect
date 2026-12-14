@@ -97,7 +97,7 @@ cd cripto-medalhao-prefect
 docker compose up -d --build
 ```
 
-O `.env` é opcional, porque todas as variáveis têm valor padrão. Em mais ou menos um minuto, os bancos e o Prefect server ficam *healthy*, o `deploy` registra tudo e sai com código 0, e o `worker` executa a primeira carga. A partir daí o agendamento roda a cada 15 minutos.
+O `.env` é opcional, porque todas as variáveis têm valor padrão. Com as imagens já baixadas, em mais ou menos um minuto os bancos e o Prefect server ficam *healthy*, o `deploy` registra tudo e sai com código 0, e o `worker` executa a primeira carga. A partir daí o agendamento roda a cada 15 minutos. Na primeira vez, baixar as imagens e montar a do pipeline leva alguns minutos a mais.
 
 ```bash
 docker compose ps -a              # deploy "Exited (0)", os outros "Up"
@@ -177,16 +177,18 @@ Erro permanente não gasta retry. Com um símbolo que não existe, a coleta falh
 docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min --params '{"ativos": ["BTCBRL", "XXXBRL"]}'
 ```
 
+> No Windows PowerShell 5.1, as aspas do JSON se perdem e o Prefect responde `Failed to parse JSON`. Use o PowerShell 7, o Git Bash ou a interface (*Custom run*, campo `ativos`).
+
 Worker que morre no meio de um run. O run com `falhas_simuladas=3` leva uns 20 s por causa das esperas do retry, tempo de sobra para derrubar o worker:
 
 ```bash
 docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min --param falhas_simuladas=3
 # com o run em Running na interface:
-docker compose kill worker && docker compose start worker
-docker compose exec worker prefect deployment run pipeline-cripto/a-cada-15-min
+docker compose kill worker
+docker compose start worker
 ```
 
-O run morto fica `Running` por cerca de 90 s e vira `Crashed` com a mensagem "Run sem heartbeat por 90 s". Nesse meio-tempo o run novo fica `Late`, esperando a vaga do pool, e roda assim que ela é liberada. Ele também fecha como `crash` a linha que o run morto deixou em `controle.execucoes`.
+O `start worker` roda o `deploy` de novo (o worker depende dele), e o `deploy` põe uma carga na fila. O run morto fica `Running` por cerca de 90 s e vira `Crashed` com a mensagem "Run sem heartbeat por 90 s". Nesse meio-tempo o run novo fica `Late`, esperando a vaga do pool, e roda assim que ela é liberada. Ele também fecha como `crash` a linha que o run morto deixou em `controle.execucoes`.
 
 ### Reprocessamento
 
@@ -200,7 +202,7 @@ O flow apaga Silver e Gold e refaz as duas só com o que está na Bronze. As con
 
 ### Prefect em vez de Airflow
 
-Escolhi o Prefect porque o pipeline é pequeno, todo em Python, e a parte delicada é a chamada à API. No Prefect, retry, condição de retry, espera progressiva e hooks são parâmetros do decorador, e o flow é montado em tempo de execução: uma cadeia para cada ativo da lista `ativos`, sem DAG fixa. O Airflow resolveria o problema também, só que com mais peças (scheduler, webserver, triggerer e, para paralelismo, Celery com Redis). Ele compensa quando há muitos pipelines e equipes. Para um pipeline só, cinco containers leves bastam.
+Escolhi o Prefect porque o pipeline é pequeno, todo em Python, e a parte delicada é a chamada à API. No Prefect, retry, condição de retry, espera progressiva e hooks são parâmetros do decorador, e o flow é montado em tempo de execução: uma cadeia para cada ativo da lista `ativos`, sem DAG fixa. O Airflow resolveria o problema também, só que com mais peças: scheduler, interface web e banco de metadados próprios, e, para distribuir a execução entre várias máquinas, Celery com Redis. Ele compensa quando há muitos pipelines e equipes. Para um pipeline só, cinco containers leves bastam.
 
 ### Medalhão
 
@@ -280,6 +282,7 @@ O worker executa o código que está na imagem (`/opt/pipeline`), e o `deploy` r
 - Os indicadores são para estudo, não recomendação de investimento.
 - A API pública tem limite de chamadas por minuto. Três ativos a cada 15 minutos ficam muito abaixo dele. Com dezenas de ativos, valeria um limite de concorrência por tag no Prefect.
 - A Gold recalcula todo o histórico do ativo a cada run. Para alguns milhares de velas isso é rápido; com anos de histórico, o certo seria calcular só a janela final.
+- O retry cobre quedas curtas do banco: a coleta aguenta uns 20 s (esperas de 3, 6 e 12 s), e as etapas que só usam o banco, uns 10 s (2 tentativas a cada 5 s). Uma queda maior faz o run terminar `Failed`, e o próximo agendado refaz o trabalho sem duplicar nada.
 - Um run cujo worker morreu leva até 90 s para virar `Crashed` e liberar a fila, e a linha dele em `controle.execucoes` só é fechada pela execução seguinte.
 - O reprocessamento apaga Silver e Gold antes de reconstruir, sem transação única. Se ele falhar no meio, as duas camadas ficam incompletas até rodar de novo (a Bronze continua intacta, então é só disparar outra vez).
 - Próximos passos que eu faria: um painel no Metabase ou no Grafana sobre `gold.painel`, uma Automation do Prefect reagindo aos eventos `cripto.alerta.*` e outros intervalos de vela (15 min, 4 h).

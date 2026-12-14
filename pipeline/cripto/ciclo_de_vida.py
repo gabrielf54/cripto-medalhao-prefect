@@ -10,7 +10,7 @@ from cripto.binance import ErroTemporario
 def _registrar(flow_run, estado: str, state) -> None:
     try:
         banco.registrar_fim(str(flow_run.id), estado, state.message)
-    except Exception as erro:  # banco fora do ar: só registra no log do run
+    except Exception as erro:  # banco fora do ar: o aviso vai para o log do worker
         print(f"Hook não conseguiu gravar o fim da execução: {erro}")
 
 

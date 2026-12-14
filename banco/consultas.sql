@@ -1,6 +1,9 @@
 -- Consultas para acompanhar o pipeline. Rodar:
 --   docker compose exec dados-db psql -U cripto -d cripto -f /banco/consultas.sql
 
+-- sem paginador: a saída inteira vai direto para o terminal, sem parar em --More--
+\pset pager off
+
 \echo '== Linhas em cada camada'
 SELECT
     (SELECT count(*) FROM bronze.coleta_binance) AS bronze_coletas,
