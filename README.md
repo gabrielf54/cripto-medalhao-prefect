@@ -22,29 +22,9 @@ O pipeline financeiro estava entre as sugestões do enunciado, e o formato (API 
 
 ## Arquitetura
 
-```mermaid
-flowchart LR
-    API["API pública da Binance<br/>velas de 1 h<br/>BTC, ETH, SOL em BRL"]
+![Arquitetura do pipeline: Binance, camadas Bronze, Silver e Gold no Postgres, orquestração no Prefect 3](docs/arquitetura.png)
 
-    subgraph Prefect["Orquestração (Prefect)"]
-        direction TB
-        AG["Agendamento<br/>a cada 15 min"] --> FL["flow pipeline-cripto"]
-    end
-
-    subgraph DB["Postgres do pipeline (dados-db)"]
-        direction LR
-        B[("bronze.coleta_binance<br/>resposta crua")]
-        S[("silver.velas<br/>tipada e validada")]
-        G[("gold.indicadores<br/>MM 9/21, RSI, Bollinger")]
-        A[("gold.alertas")]
-        B --> S --> G --> A
-    end
-
-    API -->|"coleta com retry"| B
-    FL -.->|orquestra| B & S & G & A
-    A -->|"opcional"| N["ntfy.sh<br/>notificação no celular"]
-    FL -->|"artifacts, logs, eventos"| UI["Interface do Prefect<br/>localhost:4200"]
-```
+O desenho está em [`docs/arquitetura.excalidraw`](docs/arquitetura.excalidraw) e abre no [excalidraw.com](https://excalidraw.com) para edição.
 
 ### Camadas
 
@@ -258,6 +238,9 @@ O worker executa o código que está na imagem (`/opt/pipeline`), e o `deploy` r
 ├── banco/
 │   ├── init.sql                # schemas e tabelas
 │   └── consultas.sql           # consultas de acompanhamento e prova de idempotência
+├── docs/
+│   ├── arquitetura.png         # diagrama da arquitetura
+│   └── arquitetura.excalidraw  # fonte editável do diagrama
 └── pipeline/
     ├── Dockerfile              # imagem do worker e do deploy
     ├── requirements.txt
