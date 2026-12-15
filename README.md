@@ -4,7 +4,7 @@ Pipeline de cotações de Bitcoin, Ethereum e Solana em reais, com camadas Bronz
 
 Trabalho final de Orquestração de Workflows (pós em Engenharia de IA e MLOps, PUC Minas).
 
-🎥 **Vídeo de apresentação:** https://youtu.be/dmMQVSUcUaM (YouTube, não listado: abre pelo link, sem login)
+🎥 **Vídeo de apresentação:** https://youtu.be/dmMQVSUcUaM
 
 ## O problema
 
