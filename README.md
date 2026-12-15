@@ -4,7 +4,7 @@ Pipeline de cotações de Bitcoin, Ethereum e Solana em reais, com camadas Bronz
 
 Trabalho final de Orquestração de Workflows (pós em Engenharia de IA e MLOps, PUC Minas).
 
-🎥 **Vídeo de apresentação:** _link a preencher_ (YouTube, não listado)
+🎥 **Vídeo de apresentação:** https://youtu.be/dmMQVSUcUaM (YouTube, não listado: abre pelo link, sem login)
 
 ## O problema
 
@@ -118,7 +118,7 @@ Para desligar, `docker compose down` mantém os dados e `docker compose down -v`
 
 ## Demonstrações
 
-São as mesmas do vídeo. Dá para fazer pela interface (*Deployments → pipeline-cripto → Run → Custom run*, mudando os parâmetros) ou pelo terminal.
+O vídeo mostra a idempotência, o retry e o erro permanente. As outras (worker que morre no meio do run e reprocessamento) ficam para rodar com os comandos abaixo. Dá para fazer pela interface (*Deployments → pipeline-cripto → Run → Custom run*, mudando os parâmetros) ou pelo terminal.
 
 ### Idempotência
 
