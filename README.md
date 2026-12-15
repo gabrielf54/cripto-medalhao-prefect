@@ -269,3 +269,7 @@ O worker executa o código que está na imagem (`/opt/pipeline`), e o `deploy` r
 - Um run cujo worker morreu leva até 90 s para virar `Crashed` e liberar a fila, e a linha dele em `controle.execucoes` só é fechada pela execução seguinte.
 - O reprocessamento apaga Silver e Gold antes de reconstruir, sem transação única. Se ele falhar no meio, as duas camadas ficam incompletas até rodar de novo (a Bronze continua intacta, então é só disparar outra vez).
 - Próximos passos que eu faria: um painel no Metabase ou no Grafana sobre `gold.painel`, uma Automation do Prefect reagindo aos eventos `cripto.alerta.*` e outros intervalos de vela (15 min, 4 h).
+
+## Uso de IA
+
+Desenvolvi este projeto com o Claude Code (Anthropic) como assistente.
